@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Stamp local asset references in the deployment copy, not the source tree.
-
-Run after the website preset has been copied. Standard library only.
-"""
+"""Version CSS/JS references in a staging directory; never edit repository source."""
 import hashlib
 import json
 import re
@@ -10,7 +7,12 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
+if len(sys.argv) != 2:
+    raise SystemExit('Usage: version-assets.py STAGING_DIRECTORY')
 ROOT = Path(sys.argv[1]).resolve()
+SOURCE = Path(__file__).resolve().parent.parent
+if ROOT == SOURCE.resolve() or SOURCE.resolve() in ROOT.parents or ROOT in SOURCE.resolve().parents:
+    raise SystemExit('Use a staging directory outside the source tree')
 if not (ROOT / 'index.html').is_file():
     raise SystemExit('Missing deployment index.html')
 
@@ -24,7 +26,7 @@ def stamp(url, owner):
     target = (owner.parent / parts.path).resolve()
     if ROOT not in target.parents:
         return url
-    if target.suffix.lower() not in {'.js', '.css', '.svg', '.png', '.ico', '.jpg', '.jpeg', '.webp', '.woff', '.woff2'}:
+    if target.suffix.lower() not in {'.js', '.css'}:
         return url
     if not target.is_file():
         raise SystemExit(f'Missing asset: {owner}: {url}')
@@ -38,12 +40,11 @@ def rewrite(path, pattern):
     if updated != original:
         path.write_text(updated, encoding='utf-8')
 
-# These JS paths are relative to the HTML document, not to the script.
-# Resolve them with the corresponding page, before computing JS hashes.
-for script, page in [('js/index.js', 'index.html'), ('js/options.js', 'html/options.html'), ('js/customize.js', 'html/options.html')]:
+# The CSS editor resolves its fetch URL relative to the options page.
+for script, page in [('js/customize.js', 'html/options.html')]:
     path = ROOT / script
     source = path.read_text(encoding='utf-8')
-    pattern = r"(['\"])((?:\.\./|\./)(?:image/default\.svg|css/index\.css)(?:\?[^'\"]*)?)(['\"])"
+    pattern = r"(['\"])((?:\.\./|\./)css/index\.css(?:\?[^'\"]*)?)(['\"])"
     updated = re.sub(pattern, lambda m: m[1] + stamp(m[2], ROOT / page) + m[3], source)
     if updated != source:
         path.write_text(updated, encoding='utf-8')

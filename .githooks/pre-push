@@ -47,7 +47,8 @@ if [[ -L "$DEST" ]]; then
   exit 1
 fi
 
-mkdir -p "$DEST"
+STAGING="$(mktemp -d)"
+trap 'rm -rf "$STAGING"' EXIT
 
 echo "Synchronizing Astral to local Hexo..."
 
@@ -58,12 +59,18 @@ rsync -a --delete \
   --exclude='/.githooks/' \
   --exclude='/.gitignore' \
   --exclude='/setup-hooks.sh' \
+  --exclude='/build.json' \
+  --exclude='__pycache__/' \
+  --exclude='.DS_Store' \
   --exclude='/AstralNewTab.json' \
   --exclude='/AstralNewTab.website.json' \
-  "$ROOT/" "$DEST/"
+  "$ROOT/" "$STAGING/"
 
-cp "$CONFIG" "$DEST/AstralNewTab.json"
+cp "$CONFIG" "$STAGING/AstralNewTab.json"
 
-python3 "$ROOT/.githooks/version-assets.py" "$DEST"
+python3 "$ROOT/.githooks/version-assets.py" "$STAGING"
+
+mkdir -p "$DEST"
+rsync -ac --delete "$STAGING/" "$DEST/"
 
 echo "Astral synchronized successfully."
