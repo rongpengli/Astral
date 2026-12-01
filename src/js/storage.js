@@ -15,7 +15,7 @@ const AstralStore=(()=>{
  function publicHost(url){
   try{
    const u=new URL(url);
-   if(!['http:','https:'].includes(u.protocol)||privateIconURL(url)||isCC98URL(url))return null;
+   if(!['http:','https:'].includes(u.protocol)||privateIconURL(url))return null;
    return u.hostname;
   }catch{return null}
  }
@@ -49,8 +49,8 @@ const AstralStore=(()=>{
   return count;
  }
  function clearIconFailure(url){const records=iconFailures();if(url in records){delete records[url];try{localStorage.setItem(ICON_FAILURES,JSON.stringify(records))}catch{}}}
- // Share one probe and failure counter per manual URL.
- const manualIconTasks=new Map();
+ // Count concurrent visible loads of the same manual URL as one attempt.
+ const manualIconAttempts=new Map();
  const MANUAL_ICON_TIMEOUT=5000;
  const INLINE_ICON_FALLBACK='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#737373"/><circle cx="8" cy="8" r="3.5" fill="white"/></svg>');
@@ -75,20 +75,27 @@ const AstralStore=(()=>{
    image.src=url;
   });
  }
- function loadManualIcon(url,generation=cacheGeneration()){
-  const pending=manualIconTasks.get(url);
-  if(pending&&pending.generation===generation)return pending.task;
-  let task;
-  task=Promise.resolve().then(()=>{
-   if(cacheGeneration()!==generation)throw Error('图标任务已失效');
+ function beginManualIcon(url,generation){
+  let attempt=manualIconAttempts.get(url);
+  if(!attempt||attempt.generation!==generation){
    const state=failureState(url);
    if(state.count>=3&&state.until<=Date.now())clearIconFailure(url);
-   return probeIcon(url,MANUAL_ICON_TIMEOUT,generation,1,3);
-  }).finally(()=>{
-   if(manualIconTasks.get(url)?.task===task)manualIconTasks.delete(url);
-  });
-  manualIconTasks.set(url,{generation,task});
-  return task;
+   attempt={generation,pending:0,failed:false,succeeded:false};
+   manualIconAttempts.set(url,attempt);
+  }
+  attempt.pending++;
+  let done=false;
+  return ok=>{
+   if(done)return;
+   done=true;
+   if(cacheGeneration()===generation){
+    if(ok===true){attempt.succeeded=true;clearIconFailure(url)}
+    else if(ok===false&&!attempt.failed&&!attempt.succeeded){
+     attempt.failed=true;markIconFailure(url,3);
+    }
+   }
+   if(--attempt.pending===0&&manualIconAttempts.get(url)===attempt)manualIconAttempts.delete(url);
+  };
  }
  function siteFaviconURL(site){
   try{const u=new URL(site.url);return ['http:','https:'].includes(u.protocol)?u.origin+'/favicon.ico':null}catch{return null}
@@ -131,92 +138,163 @@ const AstralStore=(()=>{
   }
   return iconResolutions.get(key);
  }
+ // Store readable remote image bytes separately from discovered URL records.
+ const MANUAL_CACHE='astral-manual-icons-v1',MANUAL_LIMIT=256,MANUAL_MAX_BYTES=256*1024;
+ const manualCacheJobs=new Map(),iconDisplays=new WeakMap();
+ function cacheableManualURL(url){
+  try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)&&!u.hash&&!u.username&&!u.password&&!privateIconURL(url)&&'caches' in globalThis}catch{return false}
+ }
+ async function readManualCache(url,generation){
+  try{
+   const cache=await caches.open(MANUAL_CACHE),response=await cache.match(url);
+   if(!response||cacheGeneration()!==generation)return null;
+   return {blob:await response.blob(),updated:Number(response.headers.get('x-astral-updated'))||0};
+  }catch{return null}
+ }
+ async function fetchManualCache(url,generation,refresh=false){
+  const key=generation+'\n'+url, retry='manual-cache:'+url;
+  if(failedRecently(retry)||cacheGeneration()!==generation)return null;
+  if(manualCacheJobs.has(key))return manualCacheJobs.get(key);
+  let task;
+  task=(async()=>{
+   let cache;
+   try{cache=await caches.open(MANUAL_CACHE)}catch{return null}
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),4500);
+   let blob;
+   try{
+    const response=await fetch(url,{mode:'cors',credentials:'omit',cache:refresh?'no-cache':'default',signal:controller.signal});
+    if(!response.ok||Number(response.headers.get('content-length'))>MANUAL_MAX_BYTES)throw Error('Invalid icon response');
+    blob=await response.blob();
+    if(!blob.type.startsWith('image/')||!blob.size||blob.size>MANUAL_MAX_BYTES)throw Error('Invalid icon size or type');
+    const image=new Image(),objectURL=URL.createObjectURL(blob);
+    try{
+     image.src=objectURL;
+     await image.decode();
+     if(!image.naturalWidth||!image.naturalHeight)throw Error('Invalid image');
+    }finally{URL.revokeObjectURL(objectURL)}
+   }catch{
+    if(cacheGeneration()===generation)markIconFailure(retry);
+    return null;
+   }finally{clearTimeout(timer)}
+   if(cacheGeneration()!==generation)return null;
+   clearIconFailure(retry);clearIconFailure(url);
+   try{
+    await cache.put(url,new Response(blob,{headers:{'Content-Type':blob.type,'x-astral-updated':String(Date.now())}}));
+    const keys=await cache.keys();
+    await Promise.all(keys.slice(0,Math.max(0,keys.length-MANUAL_LIMIT)).map(key=>cache.delete(key)));
+   }catch{} // Quota or unavailable storage must not prevent display.
+   return cacheGeneration()===generation?blob:null;
+  })().finally(()=>{if(manualCacheJobs.get(key)===task)manualCacheJobs.delete(key)});
+  manualCacheJobs.set(key,task);return task;
+ }
  function setFavicon(img,site,fallback){
   const custom=site.iconMode==='custom'&&typeof site.icon==='string'&&!!site.icon.trim();
   const manual=custom?site.icon.trim():null;
-  const saved=custom?null:iconRecords()[site.url];
-  const started=cacheGeneration();let serial=0,refreshing=false,displayTimer=null;
-  function display(src,fromDiscovery=false){
+  const saved=iconRecords()[site.url];
+  const started=cacheGeneration();let serial=0,refreshing=false,displayTimer=null,finishManual=null,objectURL=null;
+  function release(){
    clearTimeout(displayTimer);
+   if(finishManual){finishManual(null);finishManual=null}
+   if(objectURL){URL.revokeObjectURL(objectURL);objectURL=null}
+  }
+  iconDisplays.get(img)?.();
+  const cancel=()=>{++serial;release();img.onload=img.onerror=null};
+  iconDisplays.set(img,cancel);
+  const active=()=>iconDisplays.get(img)===cancel&&cacheGeneration()===started;
+  function display(src,fromDiscovery=false,blob=null){
+   if(!active())return;
+   release();
    const token=++serial;
-   const current=()=>token===serial&&cacheGeneration()===started;
+   if(blob){objectURL=URL.createObjectURL(blob);src=objectURL}
+   const settle=src===manual&&!fromDiscovery?beginManualIcon(src,started):null;
+   finishManual=settle;
+   const current=()=>token===serial&&active();
    function failed(){
-    if(!current())return;
+    if(!current()){settle?.(null);if(token===serial)release();return}
     clearTimeout(displayTimer);
     if(src===fallback){
-     // A broken local SVG must not recursively request itself.
-     ++serial;img.onload=img.onerror=null;img.src=INLINE_ICON_FALLBACK;
+     ++serial;release();img.onload=img.onerror=null;img.src=INLINE_ICON_FALLBACK;return;
+    }
+    if(blob){
+     // A corrupt local cache entry must not block the original URL.
+     caches.open(MANUAL_CACHE).then(cache=>cache.delete(manual)).catch(()=>{});
+     if(failedRecently(manual))showAutomatic();else display(manual);
      return;
     }
-    if(src===manual){
-     // Manual probe failure is recorded once in loadManualIcon(), never per tile.
-     display(fallback);
+    if(src===manual&&!fromDiscovery){
+     settle?.(false);
+     if(failedRecently(manual))showAutomatic();else display(fallback);
      return;
     }
     markIconFailure(src);
-    if(saved?.url===src)dropIconRecord(site.url);
+    if(iconRecords()[site.url]?.url===src)dropIconRecord(site.url);
     display(fallback);
-    refreshFallback();
+    if(!fromDiscovery)refreshFallback();
    }
-   img.onerror=failed;
-   img.onload=()=>{
-    if(!current())return;
-    clearTimeout(displayTimer);
-    if(src!==manual&&src!==fallback){
+   function loaded(){
+    if(!current()){settle?.(null);if(token===serial)release();return}
+    if(!img.naturalWidth||!img.naturalHeight){failed();return}
+    clearTimeout(displayTimer);settle?.(true);
+    if(objectURL){URL.revokeObjectURL(objectURL);objectURL=null}
+    if(!blob&&src!==manual&&src!==fallback){
      clearIconFailure(src);
-     // Only cache a discovered URL after the visible tile loads successfully.
-     if(fromDiscovery&&!custom)saveIconRecord(site.url,src);
+     if(fromDiscovery)saveIconRecord(site.url,src);
     }
-   };
-   img.src=src;
-   // Never leave a visible navigation tile pending indefinitely.
-   if(src!==fallback&&!src.startsWith('data:')){
+   }
+   img.onerror=failed;img.onload=loaded;img.src=src;
+   if(src!==fallback){
     displayTimer=setTimeout(()=>{
-     if(!current())return;
-     if(img.complete&&img.naturalWidth>0)return;
-     failed();
+     if(!current()){settle?.(null);if(token===serial)release();return}
+     if(img.complete&&img.naturalWidth>0&&img.naturalHeight>0)loaded();else failed();
     },MANUAL_ICON_TIMEOUT);
    }
   }
   function refreshFallback(){
-   if(refreshing||cacheGeneration()!==started)return;
+   if(refreshing||!active())return;
    refreshing=true;
    resolveIcon(site,started).then(found=>{
-    if(cacheGeneration()!==started)return;
-    if(!found||failedRecently(found))return;
+    if(!active()||!found||failedRecently(found))return;
     if(!custom){
-     // Do not overwrite manual edits made during discovery.
      const latest=(read().sites||[]).some(group=>(group.list||[]).some(entry=>entry.url===site.url&&entry.title===site.title&&entry.iconMode==='custom'&&typeof entry.icon==='string'&&!!entry.icon.trim()));
-     if(latest||cacheGeneration()!==started)return;
+     if(latest||!active())return;
     }
-    if(img.src===found&&img.complete&&img.naturalWidth>=16&&img.naturalHeight>=16){
-     if(!custom)saveIconRecord(site.url,found);
-    }else display(found,true);
+    if(img.src===found&&img.complete&&img.naturalWidth>=16&&img.naturalHeight>=16)saveIconRecord(site.url,found);
+    else display(found,true);
    }).catch(()=>{}).finally(()=>{refreshing=false});
   }
-  if(custom){
-
-   display(fallback);
-   if(failedRecently(manual))refreshFallback();
-   else loadManualIcon(manual,started).then(()=>{
-    if(cacheGeneration()!==started)return;
-    display(manual);
-   }).catch(()=>{
-    if(cacheGeneration()!==started)return;
-    // All tiles see the same completed failure count; only the task increments it.
-    if(failureState(manual).count>=3&&failedRecently(manual))refreshFallback();
-   });
-  }else{
-   const cached=saved?.url;
-   if(cached&&!failedRecently(cached)){
+  function showAutomatic(){
+   if(!active())return;
+   const record=iconRecords()[site.url],cached=record?.url;
+   if(cached&&!failedRecently(cached)&&cached!==manual){
     display(cached);
-    if(Date.now()-(saved.updated||0)>=ICON_TTL)refreshFallback();
+    if(Date.now()-(record.updated||0)>=ICON_TTL)refreshFallback();
    }else{
-    if(cached)dropIconRecord(site.url);
-    display(fallback);
-    refreshFallback();
+    if(cached&&failedRecently(cached))dropIconRecord(site.url);
+    display(fallback);refreshFallback();
    }
   }
+  async function showManual(){
+   const record=await readManualCache(manual,started);
+   if(!active())return;
+   if(record?.blob?.size){
+    display(manual,false,record.blob);
+    const token=serial;
+    if(Date.now()-record.updated>=ICON_TTL&&!failedRecently(manual)){
+     const fresh=await fetchManualCache(manual,started,true);
+     if(fresh&&active()&&token===serial)display(manual,false,fresh);
+    }
+    return;
+   }
+   if(failedRecently(manual)){showAutomatic();return}
+   const fresh=await fetchManualCache(manual,started);
+   if(!active())return;
+   if(fresh)display(manual,false,fresh);else if(failedRecently(manual))showAutomatic();else display(manual);
+  }
+  if(custom){
+   if(cacheableManualURL(manual)){
+    showManual().catch(()=>{if(active()){if(failedRecently(manual))showAutomatic();else display(manual)}});
+   }else if(failedRecently(manual))showAutomatic();else display(manual);
+  }else showAutomatic();
   return manual||(saved?.url||fallback);
  }
 
@@ -298,9 +376,6 @@ const AstralStore=(()=>{
    return !h.includes('.');
   }catch{return false}
  }
- function isCC98URL(source){
-  try{const host=new URL(source).hostname.toLowerCase().replace(/\.$/,'');return host==='cc98.org'||host.endsWith('.cc98.org')}catch{return false}
- }
  function imageReachable(source,timeout=2800){
   return new Promise(resolve=>{
    const img=new Image();let finished=false;
@@ -322,7 +397,7 @@ const AstralStore=(()=>{
     if(!pending.has(source))pending.set(source,compactIcon(source).then(value=>({value})).catch(()=>({value:null})));
     jobs.push({site,source,label,kind:'embedded'});
    }else if(/^https?:\/\//i.test(source)){
-    const local=privateIconURL(source)||isCC98URL(source)||isCC98URL(site.url);
+    const local=privateIconURL(source);
     if(!pending.has(source))pending.set(source,(async()=>{
      if(local){
       try{return {value:await compactIcon(source)}}catch{return {value:null}}
@@ -411,7 +486,7 @@ const AstralStore=(()=>{
  // Clear generated data only; preserve the freshly restored preset and sync settings.
  async function clearRuntimeCaches(){
   localStorage.setItem(GENERATION,String(Date.now())+'-'+Math.random());
-  iconLookups.clear();iconResolutions.clear();manualIconTasks.clear();
+  iconLookups.clear();iconResolutions.clear();manualIconAttempts.clear();manualCacheJobs.clear();
   const failures=[];
   try{for(const key of Object.keys(localStorage)){
    if(key.startsWith('astral.weather.')||key.startsWith('astral.bing.')||
