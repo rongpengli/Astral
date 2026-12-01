@@ -7,6 +7,37 @@ const AstralWallpaper=(()=>{
  const DB='astral-wallpaper', STORE='images', META='astral.bing.metadata', CURRENT='astral.wallpaper.current';
  const TTL=60*60*1000;
  let activeUrl=null,hasWallpaper=false;
+ // iOS browsers use WebKit; desktop Safari needs the same canvas treatment.
+ const ua=navigator.userAgent;
+ const edgeWallpaper=/AppleWebKit/i.test(ua)&&(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)||/iPhone|iPad|iPod/i.test(ua)|| (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1));
+ const root=document.documentElement;
+ if(edgeWallpaper){
+  root.setAttribute('data-astral-webkit','');
+  // Keep the top-level document scrollable so Safari can composite content under its toolbar.
+  const flow=document.createElement('div');
+  flow.className='astral-content-flow';
+  for(const el of document.querySelectorAll('body > header, body > #date, body > #navs, body > footer'))flow.append(el);
+  document.body.prepend(flow);
+ }
+ let displayedSource=null, edgeFade=null, initialOffsetDone=false, userInteracted=false;
+ const syncEdgeScroll=()=>root.style.setProperty('--astral-scroll-y',`${Math.max(0,window.scrollY)}px`);
+ if(edgeWallpaper){
+  addEventListener('scroll',syncEdgeScroll,{passive:true});
+  addEventListener('resize',syncEdgeScroll,{passive:true});
+  for(const event of ['wheel','touchstart','pointerdown','keydown'])addEventListener(event,()=>{userInteracted=true},{passive:true,once:true});
+  syncEdgeScroll();
+ }
+ function initialEdgeOffset(){
+  if(initialOffsetDone)return;
+  initialOffsetDone=true;
+  // Only on initial display, never on subsequent wallpaper changes or after user input.
+  requestAnimationFrame(()=>{
+   if(userInteracted||window.scrollY>0)return;
+   const offset=parseFloat(getComputedStyle(document.body).paddingTop)||0;
+   window.scrollTo({top:offset,left:0,behavior:'instant'});
+   syncEdgeScroll();
+  });
+ }
  const MAX_CACHE_BYTES=80*1024*1024,MAX_IMAGE_BYTES=15*1024*1024;
  function db(){return new Promise((resolve,reject)=>{if(!('indexedDB' in window))return reject(Error('IndexedDB unavailable'));const req=indexedDB.open(DB,1);req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(STORE))req.result.createObjectStore(STORE)};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})}
  async function get(key){const d=await db();return new Promise((resolve,reject)=>{const t=d.transaction(STORE,'readonly'),r=t.objectStore(STORE).get(key);r.onsuccess=()=>resolve(r.result?.blob||r.result);r.onerror=()=>reject(r.error);t.oncomplete=()=>d.close()})}
@@ -89,7 +120,7 @@ const AstralWallpaper=(()=>{
  }
  function urlFor(entry,size){if(!valid(entry))throw Error('Invalid wallpaper');return 'https://www.bing.com'+entry.urlbase.replace(/\.jpg$/i,'')+(['_1366x768.jpg','_1920x1080.jpg','_UHD.jpg'][size]||'_UHD.jpg')}
  function nameFor(entry){return (entry.enddate||"bing")+".jpg"}
- function preload(src){return new Promise((resolve,reject)=>{const img=new Image();const timer=setTimeout(()=>{img.onload=img.onerror=null;reject(Error('壁纸图片加载超时'))},12000);img.onload=()=>{clearTimeout(timer);resolve()};img.onerror=()=>{clearTimeout(timer);reject(Error('壁纸图片加载失败'))};img.src=src})}
+ function preload(src){return new Promise((resolve,reject)=>{const img=new Image();const timer=setTimeout(()=>{img.onload=img.onerror=null;reject(Error('壁纸图片加载超时'))},12000);img.onload=()=>{clearTimeout(timer);resolve(img.naturalWidth/img.naturalHeight)};img.onerror=()=>{clearTimeout(timer);reject(Error('壁纸图片加载失败'))};img.src=src})}
  function backgroundLayer(){
   let el=document.getElementById('astral-wallpaper-layer');
   if(!el){el=document.createElement('div');el.id='astral-wallpaper-layer';
@@ -98,9 +129,40 @@ const AstralWallpaper=(()=>{
   }
   return el;
  }
- function apply(url,blob){
+ function apply(url,blob,ratio){
   const next=blob?URL.createObjectURL(blob):url;
   const previous=activeUrl;
+  displayedSource=url;
+  if(edgeWallpaper){
+   // Finish any preceding transition before starting another one.
+   if(edgeFade)edgeFade.finish();
+   const image=`url("${next}")`;
+   const aspect=Number.isFinite(ratio)&&ratio>0?ratio:16/9;
+   const commit=()=>{root.style.setProperty('--astral-edge-ratio',String(aspect));root.style.setProperty('--astral-edge-image',image)};
+   if(hasWallpaper && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+    const overlay=document.createElement('div');
+    overlay.className='astral-edge-fade';
+    overlay.setAttribute('aria-hidden','true');
+    overlay.style.backgroundImage=image;
+    overlay.style.setProperty('--astral-edge-ratio',String(aspect));
+    document.body.prepend(overlay);
+    let timer,frame1,frame2;
+    const finish=()=>{
+     if(edgeFade?.finish!==finish)return;
+     clearTimeout(timer);cancelAnimationFrame(frame1);cancelAnimationFrame(frame2);
+     commit();overlay.remove();edgeFade=null;
+    };
+    edgeFade={finish};
+    overlay.addEventListener('transitionend',e=>{if(e.propertyName==='opacity')finish()});
+    frame1=requestAnimationFrame(()=>{frame2=requestAnimationFrame(()=>{overlay.style.opacity='1'})});
+    timer=setTimeout(finish,350);
+   }else{commit()}
+   root.setAttribute('data-astral-edge-wallpaper','');
+   initialEdgeOffset();
+   activeUrl=blob?next:null;hasWallpaper=true;
+   if(previous&&previous!==next)setTimeout(()=>URL.revokeObjectURL(previous),15000);
+   return;
+  }
   const layer=backgroundLayer();
   const oldImage=layer.style.backgroundImage;
   // The new image has already been preloaded. Fade a temporary overlay over the old one.
@@ -115,14 +177,14 @@ const AstralWallpaper=(()=>{
   activeUrl=blob?next:null;hasWallpaper=true;
   if(previous&&previous!==next)setTimeout(()=>URL.revokeObjectURL(previous),15000);
  }
- async function show(entry,size){const url=urlFor(entry,size),name=nameFor(entry);let blob=null;try{blob=await get(url)}catch{}if(blob){const objectUrl=URL.createObjectURL(blob);try{await preload(objectUrl)}catch{blob=null;await preload(url)}finally{URL.revokeObjectURL(objectUrl)}}else{await preload(url)}
-  apply(url,blob);try{localStorage.setItem(CURRENT,JSON.stringify({url,name,enddate:entry.enddate||'',size}))}catch{}
+ async function show(entry,size){const url=urlFor(entry,size),name=nameFor(entry);let blob=null,ratio;try{blob=await get(url)}catch{}if(blob){const objectUrl=URL.createObjectURL(blob);try{ratio=await preload(objectUrl)}catch{blob=null;ratio=await preload(url)}finally{URL.revokeObjectURL(objectUrl)}}else{ratio=await preload(url)}
+  apply(url,blob,ratio);try{localStorage.setItem(CURRENT,JSON.stringify({url,name,enddate:entry.enddate||'',size}))}catch{}
   // Fetch for offline caching only after successful display; failures do not hide the wallpaper.
   const started=AstralStore.cacheGeneration();
-  if(!blob)fetch(url,{credentials:'omit'}).then(r=>{if(!r.ok)throw Error('image HTTP '+r.status);return r.blob()}).then(b=>{if(b.type.startsWith('image/'))return updateCache(url,b,started)}).catch(()=>{});
+  if(!blob)fetch(url,{credentials:'omit'}).then(r=>{if(!r.ok)throw Error('image HTTP '+r.status);return r.blob()}).then(b=>{if(b.type.startsWith('image/')){return updateCache(url,b,started)}}).catch(()=>{});
   return {url,name,blob};
  }
- async function restore(){let saved;try{saved=JSON.parse(localStorage.getItem(CURRENT)||'null')}catch{}if(!saved||typeof saved.url!=='string'||!(/^https:\/\/(?:cn\.|www\.)?bing\.com\/th\?id=OHR\.[A-Za-z0-9_-]+_(?:UHD|1920x1080|1366x768)\.jpg$/.test(saved.url)||(/^https:\/\/(?:bing\.img\.run|api\.dujin\.org)\/bing\/(?:1366x768|1920x1080)\.php$/.test(saved.url))||(/^https:\/\/bing\.img\.run\/(?:1366x768|1920x1080)\.php$/.test(saved.url))))return false;let blob=null;try{blob=await get(saved.url)}catch{}const test=blob?URL.createObjectURL(blob):saved.url;try{await preload(test)}catch{return false}finally{if(blob)URL.revokeObjectURL(test)}apply(saved.url,blob);return true}
+ async function restore(){let saved;try{saved=JSON.parse(localStorage.getItem(CURRENT)||'null')}catch{}if(!saved||typeof saved.url!=='string'||!(/^https:\/\/(?:cn\.|www\.)?bing\.com\/th\?id=OHR\.[A-Za-z0-9_-]+_(?:UHD|1920x1080|1366x768)\.jpg$/.test(saved.url)||(/^https:\/\/(?:bing\.img\.run|api\.dujin\.org)\/bing\/(?:1366x768|1920x1080)\.php$/.test(saved.url))||(/^https:\/\/bing\.img\.run\/(?:1366x768|1920x1080)\.php$/.test(saved.url))))return false;let blob=null;try{blob=await get(saved.url)}catch{}const test=blob?URL.createObjectURL(blob):saved.url;let ratio;try{ratio=await preload(test)}catch{return false}finally{if(blob)URL.revokeObjectURL(test)}apply(saved.url,blob,ratio);return true}
  // Static-host fallback: public daily-image services return an image rather than JSON.
  // This is used only when all Bing metadata providers fail (not a history API).
  async function showDailyFallback(size){
@@ -133,8 +195,8 @@ const AstralWallpaper=(()=>{
   ];
   for(const url of urls){
    try{
-    await preload(url);
-    apply(url,null);
+    const ratio=await preload(url);
+    apply(url,null,ratio);
     try{localStorage.setItem(CURRENT,JSON.stringify({url,name:'bing-daily-fallback',size,source:'daily-fallback'}))}catch{}
     return true;
    }catch{}
@@ -144,7 +206,7 @@ const AstralWallpaper=(()=>{
  async function showIfNew(entry,size){
   const url=urlFor(entry,size);
   let saved;try{saved=JSON.parse(localStorage.getItem(CURRENT)||'null')}catch{}
-  if(saved&&saved.url===url&&backgroundLayer().style.backgroundImage)return false;
+  if(saved&&saved.url===url&&hasWallpaper&&displayedSource===url)return false;
   await show(entry,size);
   return true;
  }

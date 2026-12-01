@@ -287,3 +287,64 @@ body > header, body > footer, body > #date, body > #navs, body > #weather-contai
  text-overflow:ellipsis;
 }
 #navtable td a {min-width:0;align-items:center!important;}
+
+/* Experimental Safari glass: document scroll + viewport-relative wallpaper compensation. */
+html[data-astral-webkit] {
+ --astral-edge-bleed: 96px;
+ --astral-scroll-y: 0px;
+ --astral-edge-ratio: 1.7777777778;
+ height: auto;
+ min-height: 100%;
+ overflow-x: clip;
+ scroll-behavior: auto;
+ overflow-anchor: none;
+ background: transparent;
+}
+html[data-astral-webkit] body {
+ position: relative;
+ display: block;
+ box-sizing: border-box;
+ width: 100%;
+ height: auto;
+ min-height: 100%;
+ overflow: visible;
+ background-attachment: scroll;
+ padding: var(--astral-edge-bleed) 0 0;
+}
+.astral-content-flow {
+ position: relative;
+ z-index: 1;
+ display: flex;
+ flex-direction: column;
+ align-items: center;
+ box-sizing: border-box;
+ min-height: 100vh;
+ min-height: 100svh;
+ padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.astral-content-flow > * { flex-shrink: 0; }
+.astral-content-flow > header, .astral-content-flow > footer { position: relative; }
+html[data-astral-edge-wallpaper] body, .astral-edge-fade {
+ /* Large viewport height keeps the crop stable as mobile toolbars expand/collapse.
+    Overscan makes real image pixels available above the visible viewport. */
+ --astral-image-height: max(calc(100vw / var(--astral-edge-ratio)), calc(100lvh + 2 * var(--astral-edge-bleed)));
+ background-size: auto var(--astral-image-height);
+ background-position: center calc(var(--astral-scroll-y) + (100lvh - var(--astral-image-height)) / 2);
+ background-repeat: no-repeat;
+ background-attachment: scroll;
+}
+html[data-astral-edge-wallpaper] body {
+ background-image: var(--astral-edge-image);
+ background-color: transparent;
+}
+.astral-edge-fade {
+ position: absolute;
+ inset: 0;
+ z-index: 0;
+ pointer-events: none;
+ opacity: 0;
+ transition: opacity 250ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+ .astral-edge-fade { transition: none; }
+}
