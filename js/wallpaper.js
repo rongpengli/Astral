@@ -7,35 +7,177 @@ const AstralWallpaper=(()=>{
  const DB='astral-wallpaper', STORE='images', META='astral.bing.metadata', CURRENT='astral.wallpaper.current';
  const TTL=60*60*1000;
  let activeUrl=null,hasWallpaper=false;
- // iOS browsers use WebKit; desktop Safari needs the same canvas treatment.
+ // iPadOS may advertise a desktop Mac user agent.
  const ua=navigator.userAgent;
- const edgeWallpaper=/AppleWebKit/i.test(ua)&&(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)||/iPhone|iPad|iPod/i.test(ua)|| (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1));
+ const mobileWebKit=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ const edgeWallpaper=/AppleWebKit/i.test(ua)&&(mobileWebKit||(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)&&/Safari/i.test(ua)));
  const root=document.documentElement;
+ let flow=null;
  if(edgeWallpaper){
   root.setAttribute('data-astral-webkit','');
-  // Keep the top-level document scrollable so Safari can composite content under its toolbar.
-  const flow=document.createElement('div');
+  if(mobileWebKit)root.setAttribute('data-astral-mobile-webkit','');
+  flow=document.createElement('div');
   flow.className='astral-content-flow';
   for(const el of document.querySelectorAll('body > header, body > #date, body > #navs, body > footer'))flow.append(el);
   document.body.prepend(flow);
  }
- let displayedSource=null, edgeFade=null, initialOffsetDone=false, userInteracted=false;
- const syncEdgeScroll=()=>root.style.setProperty('--astral-scroll-y',`${Math.max(0,window.scrollY)}px`);
+ let displayedSource=null, edgeFade=null, initialOffsetDone=false;
+ let lastMin=null, layoutHeight=0, edgeFrame=0, desktopPriming=false;
+ const MOBILE_SETTLE_MS=150, MOBILE_SETTLE_EPSILON=1;
+ const mobileNativeScrollEnd=mobileWebKit&&('onscrollend' in document||'onscrollend' in window);
+ let mobileScrollPending=false;
+ let mobileBounds=null,mobileMeasureDirty=true,mobileFrame=0,mobileIdle=0,mobileTouchActive=false,mobilePaintY=null;
+ // Mobile scrolling is asynchronous: keep layout reads out of the scroll hot path.
+ const mobileReadBounds=()=>{
+  if(mobileMeasureDirty||!mobileBounds){mobileBounds=edgeBounds();mobileMeasureDirty=false}
+  return mobileBounds;
+ };
+ const paintMobileScroll=()=>{
+  const y=window.scrollY;
+  if(y!==mobilePaintY){mobilePaintY=y;root.style.setProperty('--astral-scroll-y',`${y}px`)}
+ };
+ const settleMobileScroll=()=>{
+  if(mobileTouchActive)return;
+  clearTimeout(mobileIdle);mobileIdle=0;
+  const {min,max}=mobileReadBounds();
+  const y=Math.max(min,Math.min(max,window.scrollY+(lastMin===null?0:min-lastMin)));
+  lastMin=min;
+  if(initialOffsetDone&&Math.abs(window.scrollY-y)>MOBILE_SETTLE_EPSILON)window.scrollTo({top:y,left:0,behavior:'auto'});
+  paintMobileScroll();
+ };
+ const queueMobileSettle=()=>{
+  clearTimeout(mobileIdle);mobileIdle=0;
+  // Native scrollend waits for momentum and the gesture to finish.
+  if(mobileNativeScrollEnd&&mobileScrollPending)return;
+  mobileIdle=setTimeout(settleMobileScroll,MOBILE_SETTLE_MS);
+ };
+ const scheduleMobilePaint=()=>{
+  if(!mobileFrame)mobileFrame=requestAnimationFrame(()=>{mobileFrame=0;paintMobileScroll()});
+ };
+ const onMobileScroll=()=>{mobileScrollPending=mobileNativeScrollEnd;scheduleMobilePaint();queueMobileSettle()};
+ const onMobileScrollEnd=()=>{
+  mobileScrollPending=false;
+  if(!mobileTouchActive)settleMobileScroll();
+ };
+ const invalidateMobileBounds=()=>{
+  mobileMeasureDirty=true;
+  queueMobileSettle();
+  scheduleMobilePaint();
+ };
+ // Technical reserves at both edges are excluded from the user scroll range.
+ const edgeBounds=()=>{
+  const scroller=document.scrollingElement||root;
+  const style=getComputedStyle(document.body);
+  const top=parseFloat(style.paddingTop)||0;
+  const bottom=parseFloat(style.paddingBottom)||0;
+  const physicalMax=Math.max(0,scroller.scrollHeight-root.clientHeight);
+  const min=Math.min(top,physicalMax);
+  // On desktop the foreground height, not the overscan document height,
+  // determines how much scrolling the user actually needs.
+  const contentOverflow=mobileWebKit?Math.max(0,Math.ceil(flow.getBoundingClientRect().height)-root.clientHeight):Math.max(0,Math.ceil(flow.getBoundingClientRect().height)-root.clientHeight);
+  return {min,max:Math.min(physicalMax,min+contentOverflow)};
+ };
+ const syncEdgeScroll=()=>{
+  const scroller=document.scrollingElement||root;
+  const height=root.clientHeight;
+  if(height>0&&height!==layoutHeight){
+   layoutHeight=height;
+   root.style.setProperty('--astral-layout-height',`${height}px`);
+  }
+  const {min,max}=edgeBounds();
+  if(!mobileWebKit)root.toggleAttribute('data-astral-scroll-locked',max-min<=1);
+  // Preserve the logical foreground position when the technical top reserve changes.
+  const desired=window.scrollY+(initialOffsetDone&&lastMin!==null?min-lastMin:0);
+  lastMin=min;
+  const y=Math.max(min,Math.min(max,desired));
+  if(initialOffsetDone&&!desktopPriming&&Math.abs(window.scrollY-y)>.5)window.scrollTo({top:y,left:0,behavior:'auto'});
+  root.style.setProperty('--astral-scroll-y',`${Math.max(0,window.scrollY)}px`);
+  if(!mobileWebKit)root.style.setProperty('--astral-foreground-compensation',`${Math.min(0,window.scrollY-min)}px`);
+ };
+ const scheduleEdgeScroll=()=>{
+  if(mobileWebKit){invalidateMobileBounds();return}
+  if(!edgeFrame)edgeFrame=requestAnimationFrame(()=>{edgeFrame=0;syncEdgeScroll()});
+ };
+ const blocksEdge=(delta)=>{
+  if(!delta)return false;
+  if(!mobileWebKit&&(!initialOffsetDone||desktopPriming||root.hasAttribute('data-astral-scroll-locked')))return true;
+  if(!initialOffsetDone)return false;
+  const {min,max}=mobileWebKit?mobileReadBounds():edgeBounds();
+  if(mobileWebKit&&max-min<=1)return true;
+  return (delta<0&&window.scrollY<=min+.5)||(delta>0&&window.scrollY>=max-.5);
+ };
  if(edgeWallpaper){
-  addEventListener('scroll',syncEdgeScroll,{passive:true});
-  addEventListener('resize',syncEdgeScroll,{passive:true});
-  for(const event of ['wheel','touchstart','pointerdown','keydown'])addEventListener(event,()=>{userInteracted=true},{passive:true,once:true});
-  syncEdgeScroll();
+  addEventListener('scroll',mobileWebKit?onMobileScroll:syncEdgeScroll,{passive:true});
+  addEventListener('resize',scheduleEdgeScroll,{passive:true});
+  addEventListener('pageshow',scheduleEdgeScroll,{passive:true});
+  window.visualViewport?.addEventListener('resize',scheduleEdgeScroll,{passive:true});
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(scheduleEdgeScroll).observe(flow);
+  addEventListener('wheel',e=>{
+   if(e.ctrlKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
+   if(blocksEdge(e.deltaY)&&e.cancelable)e.preventDefault();
+  },{passive:false});
+  if(!mobileWebKit){
+   addEventListener('keydown',e=>{
+    if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||e.target?.closest?.('input,textarea,select,button,[contenteditable],a'))return;
+    const delta=({ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1,' ':e.shiftKey?-1:1})[e.key];
+    if(delta&&blocksEdge(delta)&&e.cancelable)e.preventDefault();
+   });
+  }
+  if(mobileWebKit){
+   if(mobileNativeScrollEnd)document.addEventListener('scrollend',onMobileScrollEnd,{passive:true});
+   let touch=null;
+   addEventListener('touchstart',e=>{
+    mobileTouchActive=true;
+    touch=e.touches.length===1?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null;
+   },{passive:true});
+   addEventListener('touchmove',e=>{
+    if(!touch||e.touches.length!==1||Math.abs((window.visualViewport?.scale||1)-1)>.01){touch=null;return}
+    const point=e.touches[0],dx=touch.x-point.clientX,dy=touch.y-point.clientY;
+    touch={x:point.clientX,y:point.clientY};
+    if(Math.abs(dy)>Math.abs(dx)&&blocksEdge(dy)&&e.cancelable)e.preventDefault();
+   },{passive:false});
+   const clearTouch=e=>{if(e.touches.length)return;touch=null;mobileTouchActive=false;queueMobileSettle()};
+   addEventListener('touchend',clearTouch,{passive:true});
+   addEventListener('touchcancel',clearTouch,{passive:true});
+  }
+  if(!mobileWebKit)initialEdgeOffset();
+  requestAnimationFrame(initialEdgeOffset);
  }
  function initialEdgeOffset(){
-  if(initialOffsetDone)return;
-  initialOffsetDone=true;
-  // Only on initial display, never on subsequent wallpaper changes or after user input.
+  if(mobileWebKit){
+   if(!initialOffsetDone){
+    initialOffsetDone=true;
+    const {min}=mobileReadBounds();lastMin=min;
+    window.scrollTo({top:min,left:0,behavior:'auto'});
+   }
+   scheduleMobilePaint();queueMobileSettle();return;
+  }
+  if(!initialOffsetDone)initialOffsetDone=true;
+  syncEdgeScroll();
+ }
+ // Re-arm the desktop glass only after the first real wallpaper is committed.
+ // Keep the initial foreground position, and never jump back after user scrolling.
+ function primeDesktopGlass(){
+  if(mobileWebKit||desktopPriming)return;
+  const {min}=edgeBounds();
+  if(window.scrollY>min+1)return;
+  desktopPriming=true;
   requestAnimationFrame(()=>{
-   if(userInteracted||window.scrollY>0)return;
-   const offset=parseFloat(getComputedStyle(document.body).paddingTop)||0;
-   window.scrollTo({top:offset,left:0,behavior:'instant'});
+   const {min:target}=edgeBounds();
+   if(window.scrollY>target+1){desktopPriming=false;syncEdgeScroll();return}
+   // A no-op scrollTo(96) cannot generate a new scroll after early initialization.
+   // Temporarily release the clamp and cross the native scroll origin once.
+   window.scrollTo({top:0,left:0,behavior:'auto'});
+   // Compensate the foreground during the one-frame technical reset.
+   // syncEdgeScroll applies the temporary foreground compensation.
    syncEdgeScroll();
+   requestAnimationFrame(()=>{
+    desktopPriming=false;
+    const {min:next}=edgeBounds();
+    window.scrollTo({top:next,left:0,behavior:'auto'});
+    syncEdgeScroll();
+    scheduleEdgeScroll();
+   });
   });
  }
  const MAX_CACHE_BYTES=80*1024*1024,MAX_IMAGE_BYTES=15*1024*1024;
@@ -129,36 +271,75 @@ const AstralWallpaper=(()=>{
   }
   return el;
  }
- function apply(url,blob,ratio){
+ // Decode the exact URL used for painting (including the final Blob URL).
+ // A decode rejection or slow decoder must not discard an already loaded image.
+ async function prepareEdgeImage(src){
+  const img=new Image();
+  img.src=src;
+  if(typeof img.decode==='function'){
+   let timer;
+   try{await Promise.race([img.decode(),new Promise(resolve=>{timer=setTimeout(resolve,3000)})])}catch{}finally{clearTimeout(timer)}
+  }
+  return img;
+ }
+ async function apply(url,blob,ratio){
   const next=blob?URL.createObjectURL(blob):url;
+  // Keep the current background visible while Safari decodes the incoming image.
+  const animateEdge=edgeWallpaper&&hasWallpaper&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const decoded=animateEdge?await prepareEdgeImage(next):null;
   const previous=activeUrl;
   displayedSource=url;
   if(edgeWallpaper){
-   // Finish any preceding transition before starting another one.
-   if(edgeFade)edgeFade.finish();
+   // Commit and dispose any preceding transition before creating a new overlay.
+   if(edgeFade)edgeFade.finish(true);
    const image=`url("${next}")`;
    const aspect=Number.isFinite(ratio)&&ratio>0?ratio:16/9;
    const commit=()=>{root.style.setProperty('--astral-edge-ratio',String(aspect));root.style.setProperty('--astral-edge-image',image)};
-   if(hasWallpaper && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+   if(animateEdge&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
     const overlay=document.createElement('div');
     overlay.className='astral-edge-fade';
     overlay.setAttribute('aria-hidden','true');
     overlay.style.backgroundImage=image;
     overlay.style.setProperty('--astral-edge-ratio',String(aspect));
     document.body.prepend(overlay);
-    let timer,frame1,frame2;
-    const finish=()=>{
+    let timer=0,frame1=0,frame2=0,release1=0,release2=0,releaseTimer=0;
+    let committed=false;
+    const release=()=>{
      if(edgeFade?.finish!==finish)return;
-     clearTimeout(timer);cancelAnimationFrame(frame1);cancelAnimationFrame(frame2);
-     commit();overlay.remove();edgeFade=null;
+     clearTimeout(timer);clearTimeout(releaseTimer);
+     cancelAnimationFrame(frame1);cancelAnimationFrame(frame2);
+     cancelAnimationFrame(release1);cancelAnimationFrame(release2);
+     overlay.remove();edgeFade=null;
     };
-    edgeFade={finish};
-    overlay.addEventListener('transitionend',e=>{if(e.propertyName==='opacity')finish()});
-    frame1=requestAnimationFrame(()=>{frame2=requestAnimationFrame(()=>{overlay.style.opacity='1'})});
-    timer=setTimeout(finish,350);
+    const finish=(immediate=false)=>{
+     if(edgeFade?.finish!==finish)return;
+     if(!committed){
+      committed=true;
+      clearTimeout(timer);cancelAnimationFrame(frame1);cancelAnimationFrame(frame2);
+      // Hold the fully opaque overlay while the body background is committed.
+      overlay.style.transition='none';overlay.style.opacity='1';
+      commit();
+     }
+     if(immediate){release();return}
+     if(release1||releaseTimer)return;
+     release1=requestAnimationFrame(()=>{
+      release2=requestAnimationFrame(release);
+     });
+     // Also release when rendering is suspended (e.g. a background tab).
+     releaseTimer=setTimeout(release,500);
+    };
+    // Retain the decoded image until the handoff completes.
+    edgeFade={finish,decoded};
+    overlay.addEventListener('transitionend',e=>{if(e.target===overlay&&e.propertyName==='opacity')finish()});
+    frame1=requestAnimationFrame(()=>{frame2=requestAnimationFrame(()=>{
+     overlay.style.opacity='1';
+     // Count the fallback interval from the actual start of the transition.
+     timer=setTimeout(finish,350);
+    })});
    }else{commit()}
    root.setAttribute('data-astral-edge-wallpaper','');
    initialEdgeOffset();
+   if(!hasWallpaper&&!mobileWebKit)primeDesktopGlass();
    activeUrl=blob?next:null;hasWallpaper=true;
    if(previous&&previous!==next)setTimeout(()=>URL.revokeObjectURL(previous),15000);
    return;
@@ -178,13 +359,13 @@ const AstralWallpaper=(()=>{
   if(previous&&previous!==next)setTimeout(()=>URL.revokeObjectURL(previous),15000);
  }
  async function show(entry,size){const url=urlFor(entry,size),name=nameFor(entry);let blob=null,ratio;try{blob=await get(url)}catch{}if(blob){const objectUrl=URL.createObjectURL(blob);try{ratio=await preload(objectUrl)}catch{blob=null;ratio=await preload(url)}finally{URL.revokeObjectURL(objectUrl)}}else{ratio=await preload(url)}
-  apply(url,blob,ratio);try{localStorage.setItem(CURRENT,JSON.stringify({url,name,enddate:entry.enddate||'',size}))}catch{}
+  await apply(url,blob,ratio);try{localStorage.setItem(CURRENT,JSON.stringify({url,name,enddate:entry.enddate||'',size}))}catch{}
   // Fetch for offline caching only after successful display; failures do not hide the wallpaper.
   const started=AstralStore.cacheGeneration();
   if(!blob)fetch(url,{credentials:'omit'}).then(r=>{if(!r.ok)throw Error('image HTTP '+r.status);return r.blob()}).then(b=>{if(b.type.startsWith('image/')){return updateCache(url,b,started)}}).catch(()=>{});
   return {url,name,blob};
  }
- async function restore(){let saved;try{saved=JSON.parse(localStorage.getItem(CURRENT)||'null')}catch{}if(!saved||typeof saved.url!=='string'||!(/^https:\/\/(?:cn\.|www\.)?bing\.com\/th\?id=OHR\.[A-Za-z0-9_-]+_(?:UHD|1920x1080|1366x768)\.jpg$/.test(saved.url)||(/^https:\/\/(?:bing\.img\.run|api\.dujin\.org)\/bing\/(?:1366x768|1920x1080)\.php$/.test(saved.url))||(/^https:\/\/bing\.img\.run\/(?:1366x768|1920x1080)\.php$/.test(saved.url))))return false;let blob=null;try{blob=await get(saved.url)}catch{}const test=blob?URL.createObjectURL(blob):saved.url;let ratio;try{ratio=await preload(test)}catch{return false}finally{if(blob)URL.revokeObjectURL(test)}apply(saved.url,blob,ratio);return true}
+ async function restore(){let saved;try{saved=JSON.parse(localStorage.getItem(CURRENT)||'null')}catch{}if(!saved||typeof saved.url!=='string'||!(/^https:\/\/(?:cn\.|www\.)?bing\.com\/th\?id=OHR\.[A-Za-z0-9_-]+_(?:UHD|1920x1080|1366x768)\.jpg$/.test(saved.url)||(/^https:\/\/(?:bing\.img\.run|api\.dujin\.org)\/bing\/(?:1366x768|1920x1080)\.php$/.test(saved.url))||(/^https:\/\/bing\.img\.run\/(?:1366x768|1920x1080)\.php$/.test(saved.url))))return false;let blob=null;try{blob=await get(saved.url)}catch{}const test=blob?URL.createObjectURL(blob):saved.url;let ratio;try{ratio=await preload(test)}catch{return false}finally{if(blob)URL.revokeObjectURL(test)}await apply(saved.url,blob,ratio);return true}
  // Static-host fallback: public daily-image services return an image rather than JSON.
  // This is used only when all Bing metadata providers fail (not a history API).
  async function showDailyFallback(size){
@@ -196,7 +377,7 @@ const AstralWallpaper=(()=>{
   for(const url of urls){
    try{
     const ratio=await preload(url);
-    apply(url,null,ratio);
+    await apply(url,null,ratio);
     try{localStorage.setItem(CURRENT,JSON.stringify({url,name:'bing-daily-fallback',size,source:'daily-fallback'}))}catch{}
     return true;
    }catch{}

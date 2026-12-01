@@ -290,7 +290,9 @@ body > header, body > footer, body > #date, body > #navs, body > #weather-contai
 
 /* Experimental Safari glass: document scroll + viewport-relative wallpaper compensation. */
 html[data-astral-webkit] {
- --astral-edge-bleed: 96px;
+ --astral-edge-top: 96px;
+ --astral-edge-bottom: 0px;
+ --astral-layout-height: 100vh;
  --astral-scroll-y: 0px;
  --astral-edge-ratio: 1.7777777778;
  height: auto;
@@ -298,7 +300,15 @@ html[data-astral-webkit] {
  overflow-x: clip;
  scroll-behavior: auto;
  overflow-anchor: none;
+ overscroll-behavior-y: none;
+ scroll-padding-top: 0;
  background: transparent;
+}
+/* Mobile browser chrome can be compact, expanded, or positioned at the top.
+   Reserve image pixels, not a fixed visible content inset. */
+html[data-astral-mobile-webkit] {
+ --astral-edge-top: max(96px, calc(env(safe-area-inset-top, 0px) + 100lvh - 100svh));
+ --astral-edge-bottom: max(120px, calc(env(safe-area-inset-bottom, 0px) + 100lvh - 100svh));
 }
 html[data-astral-webkit] body {
  position: relative;
@@ -309,7 +319,7 @@ html[data-astral-webkit] body {
  min-height: 100%;
  overflow: visible;
  background-attachment: scroll;
- padding: var(--astral-edge-bleed) 0 0;
+ padding: var(--astral-edge-top) 0 var(--astral-edge-bottom);
 }
 .astral-content-flow {
  position: relative;
@@ -320,16 +330,21 @@ html[data-astral-webkit] body {
  box-sizing: border-box;
  min-height: 100vh;
  min-height: 100svh;
+ min-height: max(100dvh, var(--astral-layout-height));
  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+/* Desktop must retain a physical 96px scroll range even with short content. */
+html[data-astral-webkit]:not([data-astral-mobile-webkit]) .astral-content-flow {
+ min-height: max(100vh, var(--astral-layout-height));
 }
 .astral-content-flow > * { flex-shrink: 0; }
 .astral-content-flow > header, .astral-content-flow > footer { position: relative; }
 html[data-astral-edge-wallpaper] body, .astral-edge-fade {
  /* Large viewport height keeps the crop stable as mobile toolbars expand/collapse.
     Overscan makes real image pixels available above the visible viewport. */
- --astral-image-height: max(calc(100vw / var(--astral-edge-ratio)), calc(100lvh + 2 * var(--astral-edge-bleed)));
+ --astral-image-height: max(calc(100vw / var(--astral-edge-ratio)), calc(100lvh + var(--astral-edge-top) + var(--astral-edge-bottom)));
  background-size: auto var(--astral-image-height);
- background-position: center calc(var(--astral-scroll-y) + (100lvh - var(--astral-image-height)) / 2);
+ background-position: center calc(var(--astral-scroll-y) - var(--astral-edge-top) + (100lvh + var(--astral-edge-top) + var(--astral-edge-bottom) - var(--astral-image-height)) / 2);
  background-repeat: no-repeat;
  background-attachment: scroll;
 }
@@ -347,4 +362,21 @@ html[data-astral-edge-wallpaper] body {
 }
 @media (prefers-reduced-motion: reduce) {
  .astral-edge-fade { transition: none; }
+}
+
+/* Desktop: preserve the programmatic scroll offset, but hide the technical
+   scroll range from user input when the foreground fits the viewport. */
+html[data-astral-webkit]:not([data-astral-mobile-webkit])[data-astral-scroll-locked] {
+ overflow-y: hidden;
+ scrollbar-width: none;
+}
+html[data-astral-webkit]:not([data-astral-mobile-webkit]) .astral-content-flow {
+ top: var(--astral-foreground-compensation, -96px);
+}
+
+/* Mobile: keep foreground layout stable during toolbar animations. Actual
+   overflow is measured independently of the technical overscan reserves. */
+html[data-astral-mobile-webkit] .astral-content-flow {
+ min-height: 100vh;
+ min-height: 100svh;
 }
