@@ -52,6 +52,7 @@ mkdir -p "$DEST"
 echo "Synchronizing Astral to local Hexo..."
 
 rsync -a --delete \
+  --exclude='/.git' \
   --exclude='/.git/' \
   --exclude='/.github/' \
   --exclude='/.githooks/' \
@@ -62,5 +63,7 @@ rsync -a --delete \
   "$ROOT/" "$DEST/"
 
 cp "$CONFIG" "$DEST/AstralNewTab.json"
+
+python3 "$ROOT/.githooks/version-assets.py" "$DEST"
 
 echo "Astral synchronized successfully."

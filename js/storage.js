@@ -5,11 +5,12 @@
 'use strict';
 const ASTRAL_DEFAULTS = {
  config:{newTabOpen:true,title:'Astral New Tab',useBigImage:2,bingMaxHistory:8,weatherLatitude:39.9042,weatherLongitude:116.4074,weatherCity:'北京',weatherMode:'native',weatherLocationMode:'manual'},
- sites:[],css:{version:0,index:''}
+ sites:[],css:{index:''}
 };
 const AstralStore=(()=>{
  const KEY='astral.web.settings', LEGACY_KEY='astral.web.settings.v1';
- const BUILD='1.12.8', INITIALIZED_BUILD='astral.web.initialized-build';
+ // Deployment version is independent of the runtime cache schema.
+ const CACHE_SCHEMA_VERSION='1', INITIALIZED_SCHEMA='astral.web.cache-schema-version';
  const CACHE_GENERATION='astral.cache.generation';
  const ICON_CACHE='astral.web.icons',ICON_TTL=7*86400000;
  const ICON_FAILURES='astral.web.icon-failures',FAILURE_TTL=20*60000;
@@ -56,8 +57,7 @@ const AstralStore=(()=>{
   return count;
  }
  function clearIconFailure(url){const records=iconFailures();if(url in records){delete records[url];try{localStorage.setItem(ICON_FAILURES,JSON.stringify(records))}catch{}}}
- // The same manual URL shares one probe (and one failure counter update)
- // even when several navigation entries use it concurrently.
+ // Share one probe and failure counter per manual URL.
  const manualIconTasks=new Map();
  const MANUAL_ICON_TIMEOUT=5000;
  const INLINE_ICON_FALLBACK='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(
@@ -76,7 +76,6 @@ const AstralStore=(()=>{
    };
    const timer=setTimeout(()=>{
     finish(false);
-    // Release a pending request; any late events have already been detached.
     try{image.removeAttribute('src')}catch{}
    },timeout);
    image.onload=()=>finish(image.naturalWidth>=minimum&&image.naturalHeight>=minimum);
@@ -91,7 +90,6 @@ const AstralStore=(()=>{
   task=Promise.resolve().then(()=>{
    if(cacheGeneration()!==generation)throw Error('图标任务已失效');
    const state=failureState(url);
-   // Allow manual icons to be retried after the cooldown.
    if(state.count>=3&&state.until<=Date.now())clearIconFailure(url);
    return probeIcon(url,MANUAL_ICON_TIMEOUT,generation,1,3);
   }).finally(()=>{
@@ -266,9 +264,7 @@ const AstralStore=(()=>{
    }
    await img.decode();
    if(!img.naturalWidth||!img.naturalHeight)throw Error('无法解码图标');
-   // Original extension renders the entire image in a 1em x 1em box with no
-   // clipping. Preserve the image's aspect ratio and optical margins; trim
-   // only demonstrably excessive transparent canvas around its artwork.
+   // Preserve aspect ratio and optical margins; trim only excess transparency.
    const sw=img.naturalWidth,sh=img.naturalHeight;
    const sampleScale=Math.min(1,256/Math.max(sw,sh));
    const scan=document.createElement('canvas');
@@ -287,7 +283,6 @@ const AstralStore=(()=>{
    if(r<l||b<t)throw Error('空白图标');
    let left=0,top=0,cropW=sw,cropH=sh;
    const visibleW=(r-l+1)/scan.width,visibleH=(b-t+1)/scan.height;
-   // A few transparent pixels are often intentional. Do not crop them.
    if(visibleW<0.82||visibleH<0.82){
     const padX=Math.max(1,Math.round((r-l+1)*0.06));
     const padY=Math.max(1,Math.round((b-t+1)*0.06));
@@ -304,8 +299,7 @@ const AstralStore=(()=>{
    const w=cropW*scale,h=cropH*scale;
    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
    ctx.drawImage(img,left,top,cropW,cropH,(32-w)/2,(32-h)/2,w,h);
-   // Select the smaller lossless PNG or compressed WebP. Keep PNG when
-   // WebP's savings are marginal, to preserve crisp text and line icons.
+   // Prefer PNG when WebP saves little, preserving crisp icons.
    const png=canvas.toDataURL('image/png');
    const webp=canvas.toDataURL('image/webp',0.82);
    const result=webp.startsWith('data:image/webp;')&&webp.length<png.length*0.9?webp:png;
@@ -397,7 +391,6 @@ const AstralStore=(()=>{
   for(const k of ['title','weatherCity'])if(typeof config[k]!=='string')throw Error(k+' 类型错误');
   for(const k of ['newTabOpen'])if(typeof config[k]!=='boolean')throw Error(k+' 类型错误');
   config.useBigImage=[0,1,2].includes(Number(config.useBigImage))?Number(config.useBigImage):2;
-  // Original extension: maximum recent Bing images available to the manual switch button.
 
   config.bingMaxHistory=Number.isInteger(Number(config.bingMaxHistory))&&Number(config.bingMaxHistory)>=1&&Number(config.bingMaxHistory)<=8?Number(config.bingMaxHistory):8;
   delete config.wallpaperIntervalDays;
@@ -410,7 +403,7 @@ const AstralStore=(()=>{
   if(nested&&typeof nested==='object'&&!Array.isArray(nested))for(const key of ['autoChange','autoDownload','downloadDir','userImage','userImageSrc'])if(!Object.prototype.hasOwnProperty.call(config,key)&&Object.prototype.hasOwnProperty.call(nested,key))config[key]=nested[key];
   for(const key of ['weatherSrc','weatherLegacySrc','_astralWeatherBridge','downloadDirEdited','wallpaperIndex','extensionFeatures'])delete config[key];
   const css={...ASTRAL_DEFAULTS.css,...(input.css||{})};
-  if(typeof css.index!=='string')css.index='';delete css.weather;
+  if(typeof css.index!=='string')css.index='';delete css.weather;delete css.version;
   return {config,sites,css};
  }
  function safeGet(key){try{return localStorage.getItem(key)}catch(e){console.warn('存储不可读取',e);return null}}
@@ -440,12 +433,13 @@ const AstralStore=(()=>{
   if(safeGet(KEY)!==value)throw Error('用户配置迁移校验失败');
   localStorage.removeItem(LEGACY_KEY);
  }
- async function refreshOnBuildChange(){
+ async function refreshOnCacheSchemaChange(){
   const refresh=async()=>{
-   if(safeGet(INITIALIZED_BUILD)===BUILD)return;
+   if(safeGet(INITIALIZED_SCHEMA)===CACHE_SCHEMA_VERSION)return;
    const errors=await clearRuntimeCaches();
    if(errors.length){console.warn('缓存清理未完成；下次启动将重试',errors);return}
-   safeSet(INITIALIZED_BUILD,BUILD);
+   safeSet(INITIALIZED_SCHEMA,CACHE_SCHEMA_VERSION);
+   localStorage.removeItem('astral.web.initialized-build');
   };
   if(navigator.locks?.request)await navigator.locks.request('astral-web-cache-upgrade',refresh);
   else await refresh();
@@ -476,10 +470,12 @@ const AstralStore=(()=>{
     const data=JSON.parse(saved);
     if(data.config&&Array.isArray(data.sites)&&data.css&&
        Object.keys(ASTRAL_DEFAULTS.config).every(key=>Object.hasOwn(data.config,key))){
-     validate(data);complete=true;
+     const normalized=validate(data);
+     if(Object.hasOwn(data.css,'version'))safeSet(KEY,JSON.stringify({...data,css:normalized.css}));
+     complete=true;
     }
    }catch{/* Validate older settings after loading their missing defaults. */}
-   if(complete){await refreshOnBuildChange();return false}
+   if(complete){await refreshOnCacheSchemaChange();return false}
   }
   const preset=await readPreset();
   if(hasSettings()){
@@ -502,11 +498,11 @@ const AstralStore=(()=>{
     // Invalid saved data must never silently turn into a new empty collection.
     throw Error('本机配置无法读取，请检查或重新导入。'+String(error.message||error));
    }
-   await refreshOnBuildChange();
+   await refreshOnCacheSchemaChange();
    return false;
   }
   safeSet(KEY,JSON.stringify(preset));
-  await refreshOnBuildChange();
+  await refreshOnCacheSchemaChange();
   return true;
  }
  // Reset only derived data, without touching configuration, uploads or custom URLs.

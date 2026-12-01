@@ -11,7 +11,6 @@
   console.error('Astral 定制弹窗缺少必要页面元素');
   return;
  }
- const LAST_MODIFY_CSS_VERSION='27.31';
  let defaultCSS='',defaultCSSReady=false,opened=false;
  const adjust=()=>{editor.rows=Math.max(12,editor.value.split('\n').length)};
  const close=()=>{
@@ -26,8 +25,7 @@
   try{
    const saved=AstralStore.read().css;
    editor.value=saved.index||'';
-   tips.textContent=saved.index&&saved.version!==LAST_MODIFY_CSS_VERSION
-    ?'主页默认样式已更新，请检查定制 CSS 是否需要调整':'';
+   tips.textContent='';
   }catch(error){
    console.warn('定制样式读取失败',error);
    editor.value='';
@@ -69,7 +67,7 @@
  });
  id('index-save').addEventListener('click',async()=>{
   try{
-   AstralStore.write({css:{...AstralStore.read().css,index:editor.value,version:editor.value?LAST_MODIFY_CSS_VERSION:0}});
+   AstralStore.write({css:{index:editor.value}});
    if(typeof AstralStore.flush==='function')await AstralStore.flush();
    AstralStore.notify('','主页样式已保存');
    tips.textContent='';
