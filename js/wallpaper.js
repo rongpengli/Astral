@@ -10,7 +10,9 @@ const AstralWallpaper=(()=>{
  // iPadOS may advertise a desktop Mac user agent.
  const ua=navigator.userAgent;
  const mobileWebKit=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
- const edgeWallpaper=/AppleWebKit/i.test(ua)&&(mobileWebKit||(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)&&/Safari/i.test(ua)));
+ // The options page shares cache configuration, not homepage scroll control.
+ const isHomepage=!!document.querySelector('body > #navs')&&!!document.querySelector('body > #date');
+ const edgeWallpaper=isHomepage&&/AppleWebKit/i.test(ua)&&(mobileWebKit||(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)&&/Safari/i.test(ua)));
  const root=document.documentElement;
  // Prefer native scroll-driven wallpaper painting on mobile WebKit.
  // Older versions retain the JavaScript compensation path.
