@@ -288,7 +288,7 @@ body > header, body > footer, body > #date, body > #navs, body > #weather-contai
 }
 #navtable td a {min-width:0;align-items:center!important;}
 
-/* Experimental Safari glass: document scroll + viewport-relative wallpaper compensation. */
+/* Safari glass: document scroll + viewport-relative wallpaper compensation. */
 html[data-astral-webkit] {
  --astral-edge-top: 96px;
  --astral-edge-bottom: 0px;
@@ -335,7 +335,8 @@ html[data-astral-webkit] body {
 }
 /* Desktop must retain a physical 96px scroll range even with short content. */
 html[data-astral-webkit]:not([data-astral-mobile-webkit]) .astral-content-flow {
- min-height: max(100vh, var(--astral-layout-height));
+ /* Use the same viewport height as edgeBounds, not a potentially larger vh. */
+ min-height: var(--astral-layout-height, 100vh);
 }
 .astral-content-flow > * { flex-shrink: 0; }
 .astral-content-flow > header, .astral-content-flow > footer { position: relative; }
@@ -379,4 +380,25 @@ html[data-astral-webkit]:not([data-astral-mobile-webkit]) .astral-content-flow {
 html[data-astral-mobile-webkit] .astral-content-flow {
  min-height: 100vh;
  min-height: 100svh;
+}
+
+
+/* Mobile WebKit: map the root scroll timeline to physical pixels.
+   Keep the existing single body background and absolute fade overlay.
+   No animation of layout or transform, and no per-scroll JS paint writes. */
+@supports (animation-timeline: scroll(root block)) and (animation-duration: auto) {
+ @keyframes astral-native-wallpaper-scroll {
+  from { background-position: center calc(0px - var(--astral-edge-top) + (100lvh + var(--astral-edge-top) + var(--astral-edge-bottom) - var(--astral-image-height)) / 2); }
+  to { background-position: center calc(var(--astral-native-scroll-range, 0px) - var(--astral-edge-top) + (100lvh + var(--astral-edge-top) + var(--astral-edge-bottom) - var(--astral-image-height)) / 2); }
+ }
+ html[data-astral-mobile-webkit][data-astral-native-scroll-paint][data-astral-edge-wallpaper] body,
+ html[data-astral-mobile-webkit][data-astral-native-scroll-paint] .astral-edge-fade {
+  animation-name: astral-native-wallpaper-scroll;
+  animation-duration: auto;
+  animation-timing-function: linear;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+  animation-timeline: scroll(root block);
+  animation-range: 0% 100%;
+ }
 }

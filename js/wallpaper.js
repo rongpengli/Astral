@@ -12,6 +12,11 @@ const AstralWallpaper=(()=>{
  const mobileWebKit=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
  const edgeWallpaper=/AppleWebKit/i.test(ua)&&(mobileWebKit||(!/Chrome|Chromium|Edg|OPR|Android/i.test(ua)&&/Safari/i.test(ua)));
  const root=document.documentElement;
+ // Prefer native scroll-driven wallpaper painting on mobile WebKit.
+ // Older versions retain the JavaScript compensation path.
+ const nativeScrollPaint=edgeWallpaper&&mobileWebKit&&
+  typeof CSS!=='undefined'&&CSS.supports('animation-timeline','scroll(root block)')&&
+  CSS.supports('animation-duration','auto');
  let flow=null;
  if(edgeWallpaper){
   root.setAttribute('data-astral-webkit','');
@@ -25,20 +30,38 @@ const AstralWallpaper=(()=>{
  let lastMin=null, layoutHeight=0, edgeFrame=0, desktopPriming=false;
  const MOBILE_SETTLE_MS=150, MOBILE_SETTLE_EPSILON=1;
  const mobileNativeScrollEnd=mobileWebKit&&('onscrollend' in document||'onscrollend' in window);
- let mobileScrollPending=false;
- let mobileBounds=null,mobileMeasureDirty=true,mobileFrame=0,mobileIdle=0,mobileTouchActive=false,mobilePaintY=null;
+ let mobileBounds=null,mobileFrame=0,mobileIdle=0,mobileTouchActive=false,mobilePaintY=null;
+ let nativePaintRange=null;
+ // A root scroll timeline covers the entire physical scroll range, including
+ // the technical reserves, rather than the restricted foreground range.
+ const refreshNativePaintRange=()=>{
+  if(!nativeScrollPaint)return;
+  const scroller=document.scrollingElement||root;
+  const range=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+  if(range!==nativePaintRange){
+   nativePaintRange=range;
+   document.body.style.setProperty('--astral-native-scroll-range',`${range}px`);
+  }
+  root.toggleAttribute('data-astral-native-scroll-paint',range>0);
+ };
  // Mobile scrolling is asynchronous: keep layout reads out of the scroll hot path.
  const mobileReadBounds=()=>{
-  if(mobileMeasureDirty||!mobileBounds){mobileBounds=edgeBounds();mobileMeasureDirty=false}
+  if(!mobileBounds)mobileBounds=edgeBounds();
   return mobileBounds;
  };
  const paintMobileScroll=()=>{
+  if(nativeScrollPaint&&nativePaintRange>0)return;
   const y=window.scrollY;
-  if(y!==mobilePaintY){mobilePaintY=y;root.style.setProperty('--astral-scroll-y',`${y}px`)}
+  // Scope the mobile offset to the wallpaper owner. The temporary fade
+  // overlay is a body child and inherits the same value.
+  if(y!==mobilePaintY){mobilePaintY=y;document.body.style.setProperty('--astral-scroll-y',`${y}px`)}
  };
  const settleMobileScroll=()=>{
   if(mobileTouchActive)return;
   clearTimeout(mobileIdle);mobileIdle=0;
+  // Re-measure at settlement: browser chrome can change the viewport during momentum.
+  mobileBounds=null;
+  refreshNativePaintRange();
   const {min,max}=mobileReadBounds();
   const y=Math.max(min,Math.min(max,window.scrollY+(lastMin===null?0:min-lastMin)));
   lastMin=min;
@@ -46,21 +69,19 @@ const AstralWallpaper=(()=>{
   paintMobileScroll();
  };
  const queueMobileSettle=()=>{
-  clearTimeout(mobileIdle);mobileIdle=0;
-  // Native scrollend waits for momentum and the gesture to finish.
-  if(mobileNativeScrollEnd&&mobileScrollPending)return;
+  clearTimeout(mobileIdle);
+  // Keep the watchdog armed even when scrollend is advertised. Safari may
+  // omit scrollend during rubber-banding or a toolbar transition.
   mobileIdle=setTimeout(settleMobileScroll,MOBILE_SETTLE_MS);
  };
  const scheduleMobilePaint=()=>{
-  if(!mobileFrame)mobileFrame=requestAnimationFrame(()=>{mobileFrame=0;paintMobileScroll()});
+  if(!mobileFrame)mobileFrame=requestAnimationFrame(()=>{mobileFrame=0;refreshNativePaintRange();paintMobileScroll()});
  };
- const onMobileScroll=()=>{mobileScrollPending=mobileNativeScrollEnd;scheduleMobilePaint();queueMobileSettle()};
- const onMobileScrollEnd=()=>{
-  mobileScrollPending=false;
-  if(!mobileTouchActive)settleMobileScroll();
- };
+ // Paint directly from the passive scroll event instead of waiting for
+ // an additional animation frame. Other lifecycle events still use rAF.
+ const onMobileScroll=()=>{paintMobileScroll();queueMobileSettle()};
  const invalidateMobileBounds=()=>{
-  mobileMeasureDirty=true;
+  mobileBounds=null;
   queueMobileSettle();
   scheduleMobilePaint();
  };
@@ -69,34 +90,33 @@ const AstralWallpaper=(()=>{
   const scroller=document.scrollingElement||root;
   const style=getComputedStyle(document.body);
   const top=parseFloat(style.paddingTop)||0;
-  const bottom=parseFloat(style.paddingBottom)||0;
   const physicalMax=Math.max(0,scroller.scrollHeight-root.clientHeight);
   const min=Math.min(top,physicalMax);
   // On desktop the foreground height, not the overscan document height,
   // determines how much scrolling the user actually needs.
-  const contentOverflow=mobileWebKit?Math.max(0,Math.ceil(flow.getBoundingClientRect().height)-root.clientHeight):Math.max(0,Math.ceil(flow.getBoundingClientRect().height)-root.clientHeight);
+  const viewportHeight=mobileWebKit?root.clientHeight:(layoutHeight||root.clientHeight);
+  const contentOverflow=Math.max(0,Math.ceil(flow.getBoundingClientRect().height)-viewportHeight);
   return {min,max:Math.min(physicalMax,min+contentOverflow)};
  };
- const syncEdgeScroll=()=>{
-  const scroller=document.scrollingElement||root;
+ const syncDesktopScroll=()=>{
   const height=root.clientHeight;
   if(height>0&&height!==layoutHeight){
    layoutHeight=height;
    root.style.setProperty('--astral-layout-height',`${height}px`);
   }
   const {min,max}=edgeBounds();
-  if(!mobileWebKit)root.toggleAttribute('data-astral-scroll-locked',max-min<=1);
+  root.toggleAttribute('data-astral-scroll-locked',max-min<=1);
   // Preserve the logical foreground position when the technical top reserve changes.
   const desired=window.scrollY+(initialOffsetDone&&lastMin!==null?min-lastMin:0);
   lastMin=min;
   const y=Math.max(min,Math.min(max,desired));
   if(initialOffsetDone&&!desktopPriming&&Math.abs(window.scrollY-y)>.5)window.scrollTo({top:y,left:0,behavior:'auto'});
   root.style.setProperty('--astral-scroll-y',`${Math.max(0,window.scrollY)}px`);
-  if(!mobileWebKit)root.style.setProperty('--astral-foreground-compensation',`${Math.min(0,window.scrollY-min)}px`);
+  root.style.setProperty('--astral-foreground-compensation',`${Math.min(0,window.scrollY-min)}px`);
  };
  const scheduleEdgeScroll=()=>{
   if(mobileWebKit){invalidateMobileBounds();return}
-  if(!edgeFrame)edgeFrame=requestAnimationFrame(()=>{edgeFrame=0;syncEdgeScroll()});
+  if(!edgeFrame)edgeFrame=requestAnimationFrame(()=>{edgeFrame=0;syncDesktopScroll()});
  };
  const blocksEdge=(delta)=>{
   if(!delta)return false;
@@ -107,13 +127,22 @@ const AstralWallpaper=(()=>{
   return (delta<0&&window.scrollY<=min+.5)||(delta>0&&window.scrollY>=max-.5);
  };
  if(edgeWallpaper){
-  addEventListener('scroll',mobileWebKit?onMobileScroll:syncEdgeScroll,{passive:true});
+  addEventListener('scroll',mobileWebKit?onMobileScroll:syncDesktopScroll,{passive:true});
   addEventListener('resize',scheduleEdgeScroll,{passive:true});
-  addEventListener('pageshow',scheduleEdgeScroll,{passive:true});
+  addEventListener('pageshow',()=>{
+   if(mobileWebKit){mobileTouchActive=false;invalidateMobileBounds()}
+   else syncDesktopScroll();
+  },{passive:true});
   window.visualViewport?.addEventListener('resize',scheduleEdgeScroll,{passive:true});
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(scheduleEdgeScroll).observe(flow);
   addEventListener('wheel',e=>{
-   if(e.ctrlKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
+   if(e.ctrlKey)return;
+   // A diagonal trackpad gesture can still scroll vertically on a locked page.
+   if(!mobileWebKit&&root.hasAttribute('data-astral-scroll-locked')&&e.deltaY){
+    if(e.cancelable)e.preventDefault();
+    return;
+   }
+   if(Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
    if(blocksEdge(e.deltaY)&&e.cancelable)e.preventDefault();
   },{passive:false});
   if(!mobileWebKit){
@@ -124,7 +153,7 @@ const AstralWallpaper=(()=>{
    });
   }
   if(mobileWebKit){
-   if(mobileNativeScrollEnd)document.addEventListener('scrollend',onMobileScrollEnd,{passive:true});
+   if(mobileNativeScrollEnd)document.addEventListener('scrollend',settleMobileScroll,{passive:true});
    let touch=null;
    addEventListener('touchstart',e=>{
     mobileTouchActive=true;
@@ -145,6 +174,7 @@ const AstralWallpaper=(()=>{
  }
  function initialEdgeOffset(){
   if(mobileWebKit){
+   refreshNativePaintRange();
    if(!initialOffsetDone){
     initialOffsetDone=true;
     const {min}=mobileReadBounds();lastMin=min;
@@ -153,7 +183,7 @@ const AstralWallpaper=(()=>{
    scheduleMobilePaint();queueMobileSettle();return;
   }
   if(!initialOffsetDone)initialOffsetDone=true;
-  syncEdgeScroll();
+  syncDesktopScroll();
  }
  // Re-arm the desktop glass only after the first real wallpaper is committed.
  // Keep the initial foreground position, and never jump back after user scrolling.
@@ -164,18 +194,18 @@ const AstralWallpaper=(()=>{
   desktopPriming=true;
   requestAnimationFrame(()=>{
    const {min:target}=edgeBounds();
-   if(window.scrollY>target+1){desktopPriming=false;syncEdgeScroll();return}
+   if(window.scrollY>target+1){desktopPriming=false;syncDesktopScroll();return}
    // A no-op scrollTo(96) cannot generate a new scroll after early initialization.
    // Temporarily release the clamp and cross the native scroll origin once.
    window.scrollTo({top:0,left:0,behavior:'auto'});
    // Compensate the foreground during the one-frame technical reset.
-   // syncEdgeScroll applies the temporary foreground compensation.
-   syncEdgeScroll();
+   // syncDesktopScroll applies the temporary foreground compensation.
+   syncDesktopScroll();
    requestAnimationFrame(()=>{
     desktopPriming=false;
     const {min:next}=edgeBounds();
     window.scrollTo({top:next,left:0,behavior:'auto'});
-    syncEdgeScroll();
+    syncDesktopScroll();
     scheduleEdgeScroll();
    });
   });
