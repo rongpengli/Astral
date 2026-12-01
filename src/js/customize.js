@@ -10,10 +10,8 @@ const $customizeId=id=>document.getElementById(id);
  }catch(error){AstralStore.notify(error.message,'预设加载失败');return}
  const modal=$customizeId('customize-modal');
  const editor=$customizeId('index-css');
- const tips=$customizeId('customize-tips');
  const openButton=$customizeId('open-customize');
  const closeButton=$customizeId('customize-close');
- const LAST_MODIFY_CSS_VERSION='1.12.5';
  let defaultCSS='',defaultCSSReady=false;
  let opened=false;
  const adjust=()=>{editor.rows=Math.max(12,editor.value.split('\n').length)};
@@ -28,8 +26,6 @@ const $customizeId=id=>document.getElementById(id);
   if(myNewTabWE.editing)return;
   const saved=AstralStore.read().css;
   editor.value=saved.index||'';
-  tips.textContent=saved.index&&saved.version!==LAST_MODIFY_CSS_VERSION
-   ?'主页默认样式已更新，请检查定制 CSS 是否需要调整':'';
   setPreview(false);
   adjust();
   opened=true;
@@ -59,10 +55,9 @@ const $customizeId=id=>document.getElementById(id);
  });
  $customizeId('index-save').addEventListener('click',async()=>{
   try{
-   AstralStore.write({css:{...AstralStore.read().css,index:editor.value,version:editor.value?LAST_MODIFY_CSS_VERSION:0}});
+   AstralStore.write({css:{index:editor.value}});
    if(typeof AstralStore.flush==='function')await AstralStore.flush();
    AstralStore.notify('', '主页样式已保存');
-   tips.textContent='';
   }catch(error){AstralStore.notify(error.message,'保存失败')}
  });
  editor.addEventListener('input',adjust);
@@ -76,7 +71,7 @@ const $customizeId=id=>document.getElementById(id);
  });
 
  try{
-  const response=await fetch('../css/index.css');
+  const response=await fetch('../css/index.css',{cache:'no-store'});
   if(!response.ok)throw Error('无法读取默认样式');
   defaultCSS=await response.text();
   defaultCSSReady=true;

@@ -51,7 +51,7 @@ const AstralSync = (() => {
     const v = clone(data), omitted = [];
     v.config=AstralCompat.storage(v.config||{});
     delete v.config.syncEnabled;
-    v.css={...(v.css||{})};delete v.css.weather;
+    v.css={...(v.css||{})};delete v.css.weather;delete v.css.version;
     v.sites = AstralSiteIds.normalize(v.sites);
     if (typeof v.config.userImageSrc === 'string' && v.config.userImageSrc.startsWith('data:')) {
       v.config.userImageSrc=''; omitted.push('config.userImageSrc');
@@ -253,9 +253,7 @@ const AstralSync = (() => {
         return;
       }
       if (localHasSites && !remoteHasSites && !(s.base && localDirty && remoteTime > localTime)) {
-        // Empty cloud snapshots are never allowed to erase populated local data.
-        // A nonempty local collection always takes precedence over an empty cloud collection.
-        // Publish it automatically, without waiting for a confirmation dialog.
+        // Protect populated local data from an empty cloud snapshot.
         const modifiedAt=Math.max(localTime,remoteTime+1,Date.now());
         const head=await writeRemote({data:ours,deleted:s.deleted||{},revisions:{device:s.deviceId||id()},createdAt:Date.now()},modifiedAt);
         await settled({status:'synced',base:ours,deleted:s.deleted||{},lastHead:head.generation,pending:false,retry:0,lastSuccess:Date.now(),error:null,localModifiedAt:modifiedAt,lastSyncedModifiedAt:modifiedAt});
@@ -352,9 +350,7 @@ const AstralSync = (() => {
     } else { await runCore(); }
     return 'enabled';
   }
-  // Import is a deliberate local edit: publish it immediately when sync is on.
-  // While importing, pause automatic reconciliation so an old cloud snapshot
-  // cannot replace the newly imported configuration before its upload.
+  // Pause reconciliation until the imported snapshot is published.
   async function importConfig(data, reset=false) {
     if(!data||!Array.isArray(data.sites)||!data.config||typeof data.config!=='object'||Array.isArray(data.config)||!data.css||typeof data.css!=='object'||Array.isArray(data.css))throw Error('导入配置格式无效');
     const epoch=stopEpoch;
@@ -363,7 +359,7 @@ const AstralSync = (() => {
     // Normalize once before writing, so read-back checks compare the same complete snapshot.
     data={config:AstralCompat.storage(clone(data.config)),sites:AstralSiteIds.normalize(clone(data.sites)),css:clone(data.css)};
     delete data.config.syncEnabled;
-    delete data.css.weather;
+    delete data.css.weather;delete data.css.version;
     const active = [enabling, running].filter(Boolean);
     if (active.length) await Promise.allSettled(active);
     clearTimeout(debounce); debounce = null;
@@ -441,6 +437,10 @@ const AstralSync = (() => {
     if(preparingLocal)return preparingLocal;
     const task=(async()=>{
       const previous=await local.get([...KEYS,META,DEFAULTS_KEY]);
+      if(previous.css && Object.hasOwn(previous.css,'version')){
+        const css={...previous.css};delete css.version;
+        await local.set({css});
+      }
       if(!KEYS.some(key=>Object.hasOwn(previous,key))){
         const preset=await readPreset();
         const enabled = true;

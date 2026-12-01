@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+import shutil
+import tempfile
 import time
 import zipfile
 from urllib.parse import urlparse
@@ -56,21 +59,29 @@ def build(source, output):
         raise RuntimeError(f'Missing {manifest}')
     version = str(json.loads(manifest.read_text(encoding='utf-8'))['version'])
     verify_version(version)
-    output = Path(output or f'dist/astral-{version}.zip')
+    output = Path(output or f'dist/astral-{version}.zip').resolve()
+    source = source.resolve()
+    if source in output.parents:
+        raise RuntimeError('Output ZIP must be outside the source directory')
     output.parent.mkdir(parents=True, exist_ok=True)
-    files = []
-    for path in source.rglob('*'):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(source)
-        if any(part in EXCLUDED_DIRS or part.startswith('.') for part in rel.parts[:-1]):
-            continue
-        if rel.name in EXCLUDED_FILES or rel.name.startswith('.env'):
-            continue
-        files.append((rel.as_posix(), path))
-    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for rel, path in sorted(files):
-            z.write(path, rel)
+    with tempfile.TemporaryDirectory(prefix='astral-build-') as temp:
+        staging = Path(temp) / 'extension'
+        for path in source.rglob('*'):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(source)
+            if any(part in EXCLUDED_DIRS or part.startswith('.') for part in rel.parts[:-1]):
+                continue
+            if rel.name in EXCLUDED_FILES or rel.name.startswith('.env') or rel.as_posix() == 'build.json':
+                continue
+            target = staging / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+        subprocess.run([sys.executable, str(Path(__file__).resolve().with_name('version-assets.py')), str(staging)], check=True)
+        with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+            for path in sorted(staging.rglob('*')):
+                if path.is_file():
+                    z.write(path, path.relative_to(staging).as_posix())
     package_info(output)
     print(f'Built: {output}')
 

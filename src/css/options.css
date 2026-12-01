@@ -226,8 +226,6 @@ button {-webkit-tap-highlight-color:transparent;}
  min-height:0;
  overflow:auto;
 }
-#customize-tips {margin:0;color:var(--muted);}
-#customize-tips:empty {display:none;}
 #customize-modal textarea {
  display:block;
  box-sizing:border-box;

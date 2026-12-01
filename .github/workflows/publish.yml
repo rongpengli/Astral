@@ -240,7 +240,7 @@ jobs:
         github.ref == 'refs/heads/master' &&
         needs.build.result == 'success' &&
         (
-          inputs.target == 'release' ||
+          inputs.target == 'github-release' ||
           (
             inputs.target == 'all' &&
             inputs.upload_only == false &&
@@ -337,7 +337,7 @@ jobs:
             echo "- Release title: ${VERSION}"
             echo "- Git tag: ${TAG}"
 
-            if [[ "$TARGET" == "release" ]]; then
+            if [[ "$TARGET" == "github-release" ]]; then
               echo "- Publishing mode: GitHub Release only"
               echo "- Chrome: not run"
               echo "- Edge: not run"

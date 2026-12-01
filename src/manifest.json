@@ -30,11 +30,10 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; frame-src 'none';"
   },
-  "version": "1.12.9",
+  "version": "1.12.10",
   "background": {
     "service_worker": "background.js"
   },
-  "default_locale": "zh_CN",
   "optional_permissions": [
     "bookmarks"
   ]

@@ -5,7 +5,7 @@
 'use strict';
 const ASTRAL_DEFAULTS = {
  config:{newTabOpen:true,title:'Astral 新标签页',useBigImage:2,bingMaxHistory:8,weatherLatitude:39.9042,weatherLongitude:116.4074,weatherCity:'北京',weatherMode:'native',weatherLocationMode:'manual',bookmarkImportMaxRows:12},
- sites:[],css:{version:0,index:''}
+ sites:[],css:{index:''}
 };
 const AstralSchema=(()=>{
  // Retired provider URLs may persist in imported legacy JSON.
@@ -43,7 +43,6 @@ const AstralSchema=(()=>{
   const importRows=Number(config.bookmarkImportMaxRows);
   config.bookmarkImportMaxRows=Number.isInteger(importRows)&&importRows>=1&&importRows<=999?importRows:12;
   config.useBigImage=[0,1,2].includes(Number(config.useBigImage))?Number(config.useBigImage):2;
-  // Original extension: maximum recent Bing images available to the manual switch button.
 
   config.bingMaxHistory=Number.isInteger(Number(config.bingMaxHistory))&&Number(config.bingMaxHistory)>=1&&Number(config.bingMaxHistory)<=8?Number(config.bingMaxHistory):8;
   if(config.autoChange){
@@ -59,7 +58,7 @@ const AstralSchema=(()=>{
   if(!Number.isFinite(config.weatherLatitude)||Math.abs(config.weatherLatitude)>90||!Number.isFinite(config.weatherLongitude)||Math.abs(config.weatherLongitude)>180)throw Error('天气经纬度无效');
   config.weatherLocationMode=config.weatherLocationMode==='auto'?'auto':'manual';
   const css={...ASTRAL_DEFAULTS.css,...(input.css||{})};
-  if(typeof css.index!=='string')css.index='';delete css.weather;
+  if(typeof css.index!=='string')css.index='';delete css.weather;delete css.version;
   return {config,sites,css};
  }
 

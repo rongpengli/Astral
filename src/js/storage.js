@@ -2,12 +2,12 @@
 *   by rongpengli
 *   https://github.com/rongpengli/
 **************************************************/
-/* Shared, versioned local configuration; obsolete weather fields are discarded. */
 'use strict';
 const AstralStore=(()=>{
  const KEY='astral.web.settings'; // local notification key, not the extension's config store
- const BUILD=chrome.runtime.getManifest().version;
- const INITIALIZED_BUILD='__astralRuntimeCacheVersion';
+ // Increment only when the derived cache format or semantics change.
+ const CACHE_SCHEMA_VERSION=1;
+ const INITIALIZED_SCHEMA='__astralRuntimeCacheSchemaVersion';
  const {validate}=AstralSchema;
 
  // The first successfully decoded image wins; private hosts never leave the browser.
@@ -49,8 +49,7 @@ const AstralStore=(()=>{
   return count;
  }
  function clearIconFailure(url){const records=iconFailures();if(url in records){delete records[url];try{localStorage.setItem(ICON_FAILURES,JSON.stringify(records))}catch{}}}
- // The same manual URL shares one probe (and one failure counter update)
- // even when several navigation entries use it concurrently.
+ // Share one probe and failure counter per manual URL.
  const manualIconTasks=new Map();
  const MANUAL_ICON_TIMEOUT=5000;
  const INLINE_ICON_FALLBACK='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(
@@ -69,7 +68,6 @@ const AstralStore=(()=>{
    };
    const timer=setTimeout(()=>{
     finish(false);
-    // Release a pending request; any late events have already been detached.
     try{image.removeAttribute('src')}catch{}
    },timeout);
    image.onload=()=>finish(image.naturalWidth>=minimum&&image.naturalHeight>=minimum);
@@ -84,7 +82,6 @@ const AstralStore=(()=>{
   task=Promise.resolve().then(()=>{
    if(cacheGeneration()!==generation)throw Error('图标任务已失效');
    const state=failureState(url);
-   // Allow manual icons to be retried after the cooldown.
    if(state.count>=3&&state.until<=Date.now())clearIconFailure(url);
    return probeIcon(url,MANUAL_ICON_TIMEOUT,generation,1,3);
   }).finally(()=>{
@@ -241,9 +238,7 @@ const AstralStore=(()=>{
    }
    await img.decode();
    if(!img.naturalWidth||!img.naturalHeight)throw Error('无法解码图标');
-   // Original extension renders the entire image in a 1em x 1em box with no
-   // clipping. Preserve the image's aspect ratio and optical margins; trim
-   // only demonstrably excessive transparent canvas around its artwork.
+   // Preserve aspect ratio and optical margins; trim only excess transparency.
    const sw=img.naturalWidth,sh=img.naturalHeight;
    const sampleScale=Math.min(1,256/Math.max(sw,sh));
    const scan=document.createElement('canvas');
@@ -262,7 +257,6 @@ const AstralStore=(()=>{
    if(r<l||b<t)throw Error('空白图标');
    let left=0,top=0,cropW=sw,cropH=sh;
    const visibleW=(r-l+1)/scan.width,visibleH=(b-t+1)/scan.height;
-   // A few transparent pixels are often intentional. Do not crop them.
    if(visibleW<0.82||visibleH<0.82){
     const padX=Math.max(1,Math.round((r-l+1)*0.06));
     const padY=Math.max(1,Math.round((b-t+1)*0.06));
@@ -279,8 +273,7 @@ const AstralStore=(()=>{
    const w=cropW*scale,h=cropH*scale;
    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
    ctx.drawImage(img,left,top,cropW,cropH,(32-w)/2,(32-h)/2,w,h);
-   // Select the smaller lossless PNG or compressed WebP. Keep PNG when
-   // WebP's savings are marginal, to preserve crisp text and line icons.
+   // Prefer PNG when WebP saves little, preserving crisp icons.
    const png=canvas.toDataURL('image/png');
    const webp=canvas.toDataURL('image/webp',0.82);
    const result=webp.startsWith('data:image/webp;')&&webp.length<png.length*0.9?webp:png;
@@ -352,14 +345,14 @@ const AstralStore=(()=>{
  function safeGet(key){try{return localStorage.getItem(key)}catch(e){console.warn('存储不可读取',e);return null}}
  function safeSet(key,value){try{localStorage.setItem(key,value)}catch(e){throw Error('浏览器无法保存设置：'+(e.message||e))}}
  // Serialize cache resets across simultaneously opened new-tab pages.
- async function refreshOnBuildChange(){
+ async function refreshOnCacheSchemaChange(){
   const refresh=async()=>{
-   const state=await chrome.storage.local.get(INITIALIZED_BUILD);
-   if(state[INITIALIZED_BUILD]===BUILD)return;
+   const state=await chrome.storage.local.get(INITIALIZED_SCHEMA);
+   if(state[INITIALIZED_SCHEMA]===CACHE_SCHEMA_VERSION)return;
    await clearRuntimeCaches();
-   await chrome.storage.local.set({[INITIALIZED_BUILD]:BUILD});
+   await chrome.storage.local.set({[INITIALIZED_SCHEMA]:CACHE_SCHEMA_VERSION});
    // Obsolete markers and snapshots are no longer used after user data validation.
-   await chrome.storage.local.remove(['__astralExtensionBuild','__astralBefore1125']);
+   await chrome.storage.local.remove(['__astralExtensionBuild','__astralBefore1125','__astralRuntimeCacheVersion']);
   };
   if(navigator.locks?.request)await navigator.locks.request('astral-extension-cache-upgrade',refresh);
   else await refresh();
@@ -384,9 +377,8 @@ const AstralStore=(()=>{
   if(localStorage.getItem('astral.wallpaper.legacy-pin')===null&&localStorage.getItem('imageSrc')){
    localStorage.setItem('astral.wallpaper.legacy-pin',canonical.autoChange===false?'1':'0');
   }
-  await refreshOnBuildChange();
+  await refreshOnCacheSchemaChange();
   snapshot=validate(raw);initialized=true;
-  // Upgrade writes do not modify config/sites/css or the cloud sync state.
   void chrome.runtime.sendMessage({type:'ASTRAL_SYNC_READY'}).catch(error=>console.info('后台同步初始化未成功',error));
   return snapshot;
  })();
