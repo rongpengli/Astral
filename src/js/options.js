@@ -930,7 +930,7 @@ const $customizeId=id=>document.getElementById(id);
  });
 
  try{
-  const response=await fetch('../css/index.css?v=82edb5974511a0e3',{cache:'no-store'});
+  const response=await fetch('../css/index.css',{cache:'no-store'});
   if(!response.ok)throw Error('无法读取默认样式');
   defaultCSS=await response.text();
   defaultCSSReady=true;
