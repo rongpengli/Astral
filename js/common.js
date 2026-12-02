@@ -1,8 +1,10 @@
+'use strict';
+
+/* compat.js */
 /**************************************************
 *   by rongpengli
 *   https://github.com/rongpengli/
 **************************************************/
-'use strict';
 const AstralCompat=(()=>{
  function equal(a,b){
   if(a===b)return true;
