@@ -41,7 +41,7 @@ def rewrite(path, pattern):
         path.write_text(updated, encoding='utf-8')
 
 # The CSS editor resolves its fetch URL relative to the options page.
-for script, page in [('js/customize.js', 'html/options.html')]:
+for script, page in [('js/options.js', 'html/options.html')]:
     path = ROOT / script
     source = path.read_text(encoding='utf-8')
     pattern = r"(['\"])((?:\.\./|\./)css/index\.css(?:\?[^'\"]*)?)(['\"])"

@@ -9,7 +9,7 @@ const $id=id=>document.getElementById(id);
 const myNewTabWE={config:{},sites:[],css:{},busy:false,
  initCss(){let style=$id('astral-index-custom');if(!style){style=document.createElement('style');style.id='astral-index-custom';document.head.append(style)}style.textContent=this.css.index||'';if(this.renderedSites)requestAnimationFrame(()=>this.updateNavItemWidth())},
  initDate(){let d=Solar.getSolar(new Date());$id('solar-date').textContent=d.date;$id('solar-festival').textContent=d.festival;$id('solar-holiday').textContent=d.holiday;d=Lunar.getLunar(new Date());$id('lunar-date').textContent=d.date;$id('lunar-festival').textContent=d.festival;$id('lunar-holiday').textContent=d.holiday},
- buildTr(group){const tr=document.createElement('tr'),th=document.createElement('th'),heading=document.createElement('span');heading.className='astral-group-title';heading.textContent=group.name;heading.title=group.name;heading.setAttribute('aria-label',group.name);th.title=group.name;th.append(heading);tr.append(th);for(const site of group.list){const td=document.createElement('td'),a=document.createElement('a'),img=document.createElement('img');if(!/^https?:\/\//i.test(site.url)&&!/^mailto:/i.test(site.url))continue;a.href=site.url;if(this.config.newTabOpen){a.target='_blank';a.rel='noopener noreferrer'}AstralStore.setFavicon(img,site,'../image/default.svg');const label=document.createElement('span');label.className='astral-site-title';label.textContent=site.title;a.title=site.title;a.append(img,label);td.append(a);tr.append(td)}return tr},
+ buildTr(group){const tr=document.createElement('tr'),th=document.createElement('th'),heading=document.createElement('span');heading.className='astral-group-title';heading.textContent=group.name;heading.title=group.name;heading.setAttribute('aria-label',group.name);th.title=group.name;th.append(heading);tr.append(th);for(const site of group.list){const td=document.createElement('td'),a=document.createElement('a'),img=document.createElement('img');if(!/^https?:\/\//i.test(site.url)&&!/^mailto:/i.test(site.url))continue;a.href=site.url;if(this.config.newTabOpen){a.target='_blank';a.rel='noopener noreferrer'}AstralStore.setFavicon(img,site);const label=document.createElement('span');label.className='astral-site-title';label.textContent=site.title;a.title=site.title;a.append(img,label);td.append(a);tr.append(td)}return tr},
 
 
  updateNavItemWidth(){
@@ -80,7 +80,7 @@ const myNewTabWE={config:{},sites:[],css:{},busy:false,
    return;
   }
   if(!extras.autoChange&&AstralStore.safeGet('astral.wallpaper.legacy-pin')==='1'&&AstralStore.safeGet('imageSrc')){try{await AstralWallpaper.showCustom(AstralStore.safeGet('imageSrc'),AstralStore.safeGet('imageName')||'bing-pinned.jpg',token)}catch(e){if(AstralWallpaper.current(token))AstralStore.notify('', '壁纸加载失败')}return}
-  const restored=await AstralWallpaper.restore(token,!extras.autoChange).catch(()=>false);
+  const restored=await AstralWallpaper.restore(token,!extras.autoChange,this.config.useBigImage).catch(()=>false);
   if(!AstralWallpaper.current(token))return;
   if(extras.autoChange||!restored)await this.refreshWallpaper(!restored);
  },
